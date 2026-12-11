@@ -8,7 +8,7 @@ import (
 
 	"github.com/luraproject/lura/v2/config"
 	"github.com/luraproject/lura/v2/logging"
-	"github.com/go-jose/go-jose/v3/jwt"
+	"github.com/go-jose/go-jose/v4/jwt"
 )
 
 var client = &http.Client{}
@@ -64,7 +64,7 @@ func (r *refresher) RefreshToken(req *http.Request, logger logging.Logger) (*jwt
 		return nil, nil, err
 	}
 
-	_, err = jwt.ParseSigned(cookie.Value)
+	_, err = jwt.ParseSigned(cookie.Value, AllSupportedAlgorithms)
 
 	if err != nil {
 		logger.Warning("JOSE: refresh token signature is invalid")
@@ -86,7 +86,7 @@ func (r *refresher) RefreshToken(req *http.Request, logger logging.Logger) (*jwt
 	for i := 0; i < len(cookies); i++ {
 		cookie := cookies[i]
 		if cookie.Name == r.cfg.CookieKey {
-			token, err := jwt.ParseSigned(cookie.Value)
+			token, err := jwt.ParseSigned(cookie.Value, AllSupportedAlgorithms)
 
 			if err != nil {
 				logger.Warning("JOSE: refreshed token is not parsable")

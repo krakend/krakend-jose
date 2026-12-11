@@ -9,7 +9,7 @@ import (
 	"net/textproto"
 	"strings"
 
-	"github.com/go-jose/go-jose/v3/jwt"
+	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/krakend/go-auth0/v2"
 	krakendjose "github.com/krakend/krakend-jose/v2"
 	"github.com/luraproject/lura/v2/config"
@@ -227,7 +227,7 @@ func FromCookie(key string) func(r *http.Request) (*jwt.JSONWebToken, error) {
 		if err != nil {
 			return nil, auth0.ErrTokenNotFound
 		}
-		return jwt.ParseSigned(cookie.Value)
+		return jwt.ParseSigned(cookie.Value, krakendjose.AllSupportedAlgorithms)
 	}
 }
 
@@ -243,7 +243,7 @@ func FromHeader(header string) func(r *http.Request) (*jwt.JSONWebToken, error) 
 		if raw == "" {
 			return nil, auth0.ErrTokenNotFound
 		}
-		return jwt.ParseSigned(raw)
+		return jwt.ParseSigned(raw, krakendjose.AllSupportedAlgorithms)
 	}
 }
 

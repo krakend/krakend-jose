@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	jose "github.com/go-jose/go-jose/v3"
-	"github.com/go-jose/go-jose/v3/jwt"
+	jose "github.com/go-jose/go-jose/v4"
+	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/krakend/go-auth0/v2"
 	"github.com/luraproject/lura/v2/proxy"
 )
@@ -436,4 +436,14 @@ func convertToStringSlice(input []interface{}) []string {
 	}
 
 	return result
+}
+
+// AllSupportedAlgorithms lists every signature algorithm krakend-jose accepts.
+// go-jose v4 requires the allowed algorithms to be passed explicitly when parsing.
+var AllSupportedAlgorithms = []jose.SignatureAlgorithm{
+	jose.EdDSA,
+	jose.HS256, jose.HS384, jose.HS512,
+	jose.RS256, jose.RS384, jose.RS512,
+	jose.ES256, jose.ES384, jose.ES512,
+	jose.PS256, jose.PS384, jose.PS512,
 }
