@@ -240,6 +240,22 @@ func NewGlobalMemoryKeyCacherWithURI(maxKeyAge time.Duration, maxCacheSize int, 
 	return kc
 }
 
+// Find returns the key with the given id from downloadedKeys, picked as Add does, without
+// adding them to the cache. It implements auth0.KeyFinder, so the lookups during the failed
+// key cooldown do not renew the cached keys, neither in this cache nor in the global one.
+func (mkc *MemoryKeyCacher) Find(keyID string, downloadedKeys []jose.JSONWebKey) (*jose.JSONWebKey, error) {
+	var found *jose.JSONWebKey
+	for i := range downloadedKeys {
+		if mkc.keyIDGetter.Get(&downloadedKeys[i]) == keyID {
+			found = &downloadedKeys[i]
+		}
+	}
+	if found == nil || found.Key == nil {
+		return nil, ErrNoKeyFound
+	}
+	return found, nil
+}
+
 // Get obtains a key from the cache, and checks if the key is expired
 func (mkc *MemoryKeyCacher) Get(keyID string) (*jose.JSONWebKey, error) {
 	mkc.mu.RLock()
