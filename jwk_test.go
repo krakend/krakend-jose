@@ -156,7 +156,7 @@ func TestJWK_cyperfile(t *testing.T) {
 		t.Error(err)
 		return
 	}
-	os.WriteFile("./fixtures/private.txt", cypherText, 0600)
+	os.WriteFile("./fixtures/private.txt", cypherText, 0o600)
 	defer os.Remove("./fixtures/private.txt")
 
 	for k, tc := range []struct {
