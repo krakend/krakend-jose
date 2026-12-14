@@ -38,6 +38,10 @@ type SecretProviderConfig struct {
 	UnknownKeysTTL      string
 }
 
+// jwkClientTimeout bounds every request to the JWK endpoint, so an unresponsive provider
+// cannot hold the lookups of keys missing from the cache indefinitely.
+const jwkClientTimeout = 10 * time.Second
+
 var (
 	ErrInsecureJWKSource = errors.New("JWK client is using an insecure connection to the JWK service")
 	ErrPinnedKeyNotFound = errors.New("JWK client did not find a pinned key")
@@ -184,6 +188,7 @@ func newJWKClientOptions(cfg SecretProviderConfig) (JWKClientOptions, error) {
 			URI: cfg.URI,
 			Client: &http.Client{
 				Transport: transport,
+				Timeout:   jwkClientTimeout,
 			},
 		},
 		KeyIdentifyStrategy: cfg.KeyIdentifyStrategy,
