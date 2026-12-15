@@ -6,7 +6,7 @@ require (
 	github.com/gin-gonic/gin v1.12.0
 	github.com/go-jose/go-jose/v4 v4.1.6
 	github.com/krakend/dotnotation v0.2.0
-	github.com/krakend/go-auth0/v2 v2.0.5
+	github.com/krakend/go-auth0/v2 v2.1.0
 	github.com/luraproject/lura/v3 v3.0.0-20260729144624-4b3057d09348
 	gocloud.dev v0.45.0
 	gocloud.dev/secrets/hashivault v0.45.0
