@@ -18,7 +18,7 @@ type TokenIDGetter interface {
 // to the TokenIDGetter interface.
 type TokenKeyIDGetterFunc func(*jwt.JSONWebToken) string
 
-// Extract calls f(r)
+// Get calls f(token)
 func (f TokenKeyIDGetterFunc) Get(token *jwt.JSONWebToken) string {
 	return f(token)
 }

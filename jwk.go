@@ -255,7 +255,7 @@ func (d *Dialer) DialTLSContext(ctx context.Context, network, addr string) (net.
 		der, err := x509.MarshalPKIXPublicKey(peercert.PublicKey)
 		hash := sha256.Sum256(der)
 		if err != nil {
-			log.Fatal(err)
+			log.Fatal(err) // skipcq: RVV-A0003
 		}
 		for _, fingerprint := range d.fingerprints {
 			if bytes.Equal(hash[0:], fingerprint) {
