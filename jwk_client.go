@@ -77,8 +77,9 @@ type JWKClientOptions struct {
 	auth0.JWKClientOptions
 	// KeyIdentifyStrategy selects how keys are matched with tokens (see TokenIDGetterFactory)
 	KeyIdentifyStrategy string
-	// UnknownKeysTTL is the duration during which a key that was not found in the JWK
-	// is not requested again. Values below one second disable it.
+	// UnknownKeysTTL is the duration during which a key id that was not found in the JWK,
+	// or could not be looked up because the JWK download failed, is rejected without
+	// contacting the provider again. Values below one second disable it.
 	UnknownKeysTTL string
 }
 
@@ -106,11 +107,7 @@ func NewJWKClientWithCache(options JWKClientOptions, extractor auth0.RequestToke
 	}
 
 	if ttl, err := time.ParseDuration(options.UnknownKeysTTL); err == nil && ttl >= time.Second {
-		c.misses = &memoryMissTracker{
-			keys: []unknownKey{},
-			mu:   new(sync.Mutex),
-			ttl:  ttl,
-		}
+		c.misses = newMemoryMissTracker(ttl)
 	}
 
 	return c
@@ -165,57 +162,56 @@ func (noopMissTracker) Add(_ string)         {}
 
 var noTracker = noopMissTracker{}
 
-// memoryMissTracker is a missTracker that keeps a list of missed keys in the last TTL period.
-// When the Exists method is called, it maintain the size of the list, removing all the entries
-// stored for more than the defined TTL.
+// memoryMissTracker is a missTracker that remembers the keys missed in the last TTL period,
+// with the time each one was added. The expired entries are removed when they are looked up
+// and, at most once per TTL period, all at once when a new miss is added, so the map does not
+// grow with key ids that are never requested again.
 type memoryMissTracker struct {
-	keys []unknownKey
-	mu   *sync.Mutex
-	ttl  time.Duration
+	mu        sync.Mutex
+	keys      map[string]time.Time
+	ttl       time.Duration
+	lastSweep time.Time
+	now       func() time.Time
 }
 
-type unknownKey struct {
-	name string
-	time time.Time
+func newMemoryMissTracker(ttl time.Duration) *memoryMissTracker {
+	return &memoryMissTracker{
+		keys: map[string]time.Time{},
+		ttl:  ttl,
+		now:  time.Now,
+	}
 }
 
-// Exists looks for the key in the list and removes all evicted entries found before the required one. If the required is evicted,
-// it removes it and returns false, so the client can try to fetch it again.
+// Exists returns true if the key was missed less than TTL ago. An expired entry is removed, so
+// the client can try to fetch the key again.
 func (u *memoryMissTracker) Exists(key string) bool {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 
-	now := time.Now()
-	cutPosition := -1
-	var found bool
-
-	for i, uk := range u.keys {
-		evicted := now.Sub(uk.time) >= u.ttl
-		if evicted {
-			cutPosition = i
-		}
-		if uk.name == key {
-			found = !evicted
-			break
-		}
+	added, ok := u.keys[key]
+	if !ok {
+		return false
 	}
-
-	if cutPosition == -1 {
-		return found
+	if u.now().Sub(added) >= u.ttl {
+		delete(u.keys, key)
+		return false
 	}
-
-	if len(u.keys) > cutPosition+1 {
-		u.keys = u.keys[cutPosition+1:]
-	} else {
-		u.keys = []unknownKey{}
-	}
-
-	return found
+	return true
 }
 
-// Add appends a key and a timestamp to the end of the list of keys
+// Add stores the key with the current time
 func (u *memoryMissTracker) Add(key string) {
 	u.mu.Lock()
-	u.keys = append(u.keys, unknownKey{name: key, time: time.Now()})
-	u.mu.Unlock()
+	defer u.mu.Unlock()
+
+	now := u.now()
+	if now.Sub(u.lastSweep) >= u.ttl {
+		for k, added := range u.keys {
+			if now.Sub(added) >= u.ttl {
+				delete(u.keys, k)
+			}
+		}
+		u.lastSweep = now
+	}
+	u.keys[key] = now
 }

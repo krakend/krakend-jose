@@ -65,6 +65,20 @@ func TestCanAccess(t *testing.T) {
 			requirements: []string{"a", "b", "c"},
 			expected:     true,
 		},
+		{
+			name:         "non_string_roles_fail",
+			roleKey:      "role",
+			claims:       map[string]interface{}{"role": []interface{}{1, nil}},
+			requirements: []string{"a"},
+			expected:     false,
+		},
+		{
+			name:         "non_string_roles_success",
+			roleKey:      "role",
+			claims:       map[string]interface{}{"role": []interface{}{1, nil, "a"}},
+			requirements: []string{"a"},
+			expected:     true,
+		},
 	} {
 		t.Run("CanAccess "+v.name, func(t *testing.T) {
 			if res := CanAccess(v.roleKey, v.claims, v.requirements); res != v.expected {
@@ -294,6 +308,20 @@ func TestScopesAllMatcher(t *testing.T) {
 			requiredScopes: []string{"a", "b"},
 			expected:       true,
 		},
+		{
+			name:           "all_non_string_scopes_success_for_scope_slice",
+			scopesKey:      "scope",
+			claims:         map[string]interface{}{"scope": []interface{}{1, "a", nil, "b"}},
+			requiredScopes: []string{"a", "b"},
+			expected:       true,
+		},
+		{
+			name:           "all_non_string_scopes_fail_for_scope_slice",
+			scopesKey:      "scope",
+			claims:         map[string]interface{}{"scope": []interface{}{1}},
+			requiredScopes: []string{"a"},
+			expected:       false,
+		},
 	} {
 		t.Run("ScopesAllMatcher "+v.name, func(t *testing.T) {
 			if res := ScopesAllMatcher(v.scopesKey, v.claims, v.requiredScopes); res != v.expected {
@@ -449,6 +477,20 @@ func TestScopesAnyMatcher(t *testing.T) {
 			},
 			requiredScopes: []string{"a", "b"},
 			expected:       true,
+		},
+		{
+			name:           "any_non_string_scopes_success_for_scope_slice",
+			scopesKey:      "scope",
+			claims:         map[string]interface{}{"scope": []interface{}{1, "a"}},
+			requiredScopes: []string{"a"},
+			expected:       true,
+		},
+		{
+			name:           "any_non_string_scopes_fail_for_scope_slice",
+			scopesKey:      "scope",
+			claims:         map[string]interface{}{"scope": []interface{}{nil}},
+			requiredScopes: []string{"a"},
+			expected:       false,
 		},
 	} {
 		t.Run("ScopesAnyMatcher "+v.name, func(t *testing.T) {
