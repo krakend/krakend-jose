@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/krakend/go-auth0/v2"
 	"github.com/krakend/krakend-jose/v2/secrets"
 	"github.com/luraproject/lura/v2/core"
 )
@@ -155,7 +156,7 @@ func TestJWK_cyperfile(t *testing.T) {
 		t.Error(err)
 		return
 	}
-	os.WriteFile("./fixtures/private.txt", cypherText, 0600)
+	os.WriteFile("./fixtures/private.txt", cypherText, 0o600)
 	defer os.Remove("./fixtures/private.txt")
 
 	for k, tc := range []struct {
@@ -353,6 +354,37 @@ func TestNewFileKeyCacher_unknownKey(t *testing.T) {
 	}
 	if v != nil {
 		t.Error("nil value expected")
+	}
+}
+
+// TestJWKClient_fileKeyCacher_unknownKey checks that a client with keys from a local file
+// and a JWK url rejects the unknown keys instead of panicking.
+func TestJWKClient_fileKeyCacher_unknownKey(t *testing.T) {
+	b, err := os.ReadFile("./fixtures/symmetric.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kc, err := NewFileKeyCacher(b, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hits uint32
+	ts := httptest.NewServer(jwkEndpointWithCounter("public", &hits))
+	defer ts.Close()
+
+	client := NewJWKClientWithCache(JWKClientOptions{JWKClientOptions: auth0.JWKClientOptions{URI: ts.URL}}, nil, kc)
+	if _, err := client.GetKey("unknown"); err != auth0.ErrNoKeyFound {
+		t.Errorf("have error %v, want %v", err, auth0.ErrNoKeyFound)
+	}
+}
+
+func TestNewJWKClientOptions_timeout(t *testing.T) {
+	opts, err := newJWKClientOptions(SecretProviderConfig{URI: "https://example.com/jwk"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if have := opts.Client.Timeout; have != jwkClientTimeout {
+		t.Errorf("have timeout %s, want %s", have, jwkClientTimeout)
 	}
 }
 

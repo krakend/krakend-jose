@@ -105,7 +105,7 @@ func CanAccess(roleKey string, claims map[string]interface{}, required []string)
 	if ok {
 		for _, role := range required {
 			for _, r := range roles {
-				if r.(string) == role {
+				if s, ok := r.(string); ok && s == role {
 					return true
 				}
 			}
@@ -428,11 +428,14 @@ func SupportedAlgorithm(s string) (jose.SignatureAlgorithm, bool) {
 	return a, ok
 }
 
+// convertToStringSlice returns the string elements of input, skipping the rest.
 func convertToStringSlice(input []interface{}) []string {
-	result := make([]string, len(input))
+	result := make([]string, 0, len(input))
 
-	for i, v := range input {
-		result[i] = v.(string)
+	for _, v := range input {
+		if s, ok := v.(string); ok {
+			result = append(result, s)
+		}
 	}
 
 	return result

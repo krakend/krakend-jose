@@ -5,7 +5,7 @@ go 1.25.0
 require (
 	github.com/gin-gonic/gin v1.9.1
 	github.com/go-jose/go-jose/v4 v4.1.6
-	github.com/krakend/go-auth0/v2 v2.0.5
+	github.com/krakend/go-auth0/v2 v2.1.0
 	github.com/luraproject/lura/v2 v2.11.0
 	gocloud.dev v0.45.0
 	gocloud.dev/secrets/hashivault v0.45.0
