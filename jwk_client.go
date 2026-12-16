@@ -2,6 +2,7 @@ package jose
 
 import (
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
@@ -76,10 +77,9 @@ type JWKClientOptions struct {
 	auth0.JWKClientOptions
 	// KeyIdentifyStrategy selects how keys are matched with tokens (see TokenIDGetterFactory)
 	KeyIdentifyStrategy string
-	// UnknownKeysTTL is the cooldown after a lookup fails because the key is not in the JWK
-	// or the JWK cannot be downloaded: during it, the keys missing from the cache are looked
-	// up in the last downloaded JWK without contacting the provider. Values below one second
-	// disable it.
+	// UnknownKeysTTL is the duration during which a key id that was not found in the JWK,
+	// or could not be looked up because the JWK download failed, is rejected without
+	// contacting the provider again. Values below one second disable it.
 	UnknownKeysTTL string
 }
 
@@ -90,25 +90,27 @@ type JWKClient struct {
 	*auth0.JWKClient
 	extractor     auth0.RequestTokenExtractor
 	tokenIDGetter TokenIDGetter
+	misses        missTracker
 }
 
 // NewJWKClientWithCache creates a new JWKClient instance from the provided options and custom extractor and keycacher.
 // Passing nil to keyCacher will create a persistent key cacher.
 // the extractor is also saved in the extended JWKClient. If options.UnknownKeysTTL is a
-// valid duration of at least one second, it is the cooldown of
-// auth0.NewJWKClientWithCacheAndCooldown, so lookups of unknown keys during that period
-// fail without contacting the provider, whatever key id they ask for.
+// valid duration of at least one second, the ids of the keys not found are remembered for
+// that period and requests for them fail with ErrNoKeyFound without contacting the provider.
 func NewJWKClientWithCache(options JWKClientOptions, extractor auth0.RequestTokenExtractor, keyCacher auth0.KeyCacher) *JWKClient {
-	var cooldown time.Duration
-	if ttl, err := time.ParseDuration(options.UnknownKeysTTL); err == nil && ttl >= time.Second {
-		cooldown = ttl
-	}
-
-	return &JWKClient{
-		JWKClient:     auth0.NewJWKClientWithCacheAndCooldown(options.JWKClientOptions, extractor, keyCacher, cooldown),
+	c := &JWKClient{
+		JWKClient:     auth0.NewJWKClientWithCache(options.JWKClientOptions, extractor, keyCacher),
 		extractor:     extractor,
 		tokenIDGetter: TokenIDGetterFactory(options.KeyIdentifyStrategy),
+		misses:        noTracker,
 	}
+
+	if ttl, err := time.ParseDuration(options.UnknownKeysTTL); err == nil && ttl >= time.Second {
+		c.misses = newMemoryMissTracker(ttl)
+	}
+
+	return c
 }
 
 // GetSecret implements the GetSecret method of the SecretProvider interface.
@@ -130,8 +132,86 @@ func (j *JWKClient) SecretFromToken(token *jwt.JSONWebToken) (interface{}, error
 	return j.GetKey(keyID)
 }
 
-// GetKey returns the key with the given id. See auth0.JWKClient.GetKey for the cache, the
-// shared downloads and the failed key cooldown.
+// GetKey wraps the internal key getter so it can manage the misses and avoid smashing the JWK
+// provider looking for unknown keys
 func (j *JWKClient) GetKey(keyID string) (jose.JSONWebKey, error) {
-	return j.JWKClient.GetKey(keyID)
+	if j.misses.Exists(keyID) {
+		return jose.JSONWebKey{}, ErrNoKeyFound
+	}
+
+	k, err := j.JWKClient.GetKey(keyID)
+	if err != nil {
+		j.misses.Add(keyID)
+	}
+	return k, err
+}
+
+// missTracker is an interface defining the required signatures for tracking
+// keys missing from the received jwk
+type missTracker interface {
+	Exists(string) bool
+	Add(string)
+}
+
+// noopMissTracker is a missTracker that does nothing and always allows the client
+// to contact the jwk provider
+type noopMissTracker struct{}
+
+func (noopMissTracker) Exists(_ string) bool { return false }
+func (noopMissTracker) Add(_ string)         {}
+
+var noTracker = noopMissTracker{}
+
+// memoryMissTracker is a missTracker that remembers the keys missed in the last TTL period,
+// with the time each one was added. The expired entries are removed when they are looked up
+// and, at most once per TTL period, all at once when a new miss is added, so the map does not
+// grow with key ids that are never requested again.
+type memoryMissTracker struct {
+	mu        sync.Mutex
+	keys      map[string]time.Time
+	ttl       time.Duration
+	lastSweep time.Time
+	now       func() time.Time
+}
+
+func newMemoryMissTracker(ttl time.Duration) *memoryMissTracker {
+	return &memoryMissTracker{
+		keys: map[string]time.Time{},
+		ttl:  ttl,
+		now:  time.Now,
+	}
+}
+
+// Exists returns true if the key was missed less than TTL ago. An expired entry is removed, so
+// the client can try to fetch the key again.
+func (u *memoryMissTracker) Exists(key string) bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+
+	added, ok := u.keys[key]
+	if !ok {
+		return false
+	}
+	if u.now().Sub(added) >= u.ttl {
+		delete(u.keys, key)
+		return false
+	}
+	return true
+}
+
+// Add stores the key with the current time
+func (u *memoryMissTracker) Add(key string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+
+	now := u.now()
+	if now.Sub(u.lastSweep) >= u.ttl {
+		for k, added := range u.keys {
+			if now.Sub(added) >= u.ttl {
+				delete(u.keys, k)
+			}
+		}
+		u.lastSweep = now
+	}
+	u.keys[key] = now
 }

@@ -82,58 +82,185 @@ func TestJWKClient_globalCache(t *testing.T) {
 	}
 }
 
-// TestJWKClient_failedKeyCooldown_sharedCache checks that the lookups during the cooldown do
-// not add the set downloaded when it started to the local and global caches again, which
-// would renew there the keys the provider may have removed since then.
-func TestJWKClient_failedKeyCooldown_sharedCache(t *testing.T) {
-	var downloads uint32
-	ts := httptest.NewServer(jwkEndpointWithCounter("public", &downloads))
-	defer ts.Close()
+func Test_memoryMissTracker(t *testing.T) {
+	now := time.Now()
+	uks := newMemoryMissTracker(time.Minute)
+	uks.now = func() time.Time { return now }
+	uks.lastSweep = now
+	uks.keys = map[string]time.Time{
+		"key1": now.Add(-time.Hour),
+		"key2": now.Add(-2 * time.Minute),
+		"key3": now.Add(-time.Second),
+	}
 
-	kc := &GMemoryKeyCacher{
-		MemoryKeyCacher: NewMemoryKeyCacher(time.Minute, -1, "kid"),
-		Global:          GlobalCacher{kc: NewMemoryKeyCacher(time.Minute, -1, "kid"), mu: new(sync.RWMutex)},
-		uri:             ts.URL,
+	if uks.Exists("key1") {
+		t.Error("key1 should not be present in the misses")
 	}
-	client := NewJWKClientWithCache(
-		JWKClientOptions{
-			JWKClientOptions: auth0.JWKClientOptions{URI: ts.URL},
-			UnknownKeysTTL:   "10s",
-		},
-		nil,
-		kc,
-	)
+	if _, ok := uks.keys["key1"]; ok {
+		t.Error("the expired key1 was not removed")
+	}
+	if !uks.Exists("key3") {
+		t.Error("key3 should be present in the misses")
+	}
 
-	if _, err := client.GetKey("unknown"); err != ErrNoKeyFound {
-		t.Errorf("unknown key: have error %v, want %v", err, ErrNoKeyFound)
+	// a miss added within the TTL of the last sweep keeps the expired key2
+	uks.Add("key4")
+	if len(uks.keys) != 3 {
+		t.Errorf("have %d misses, want 3: %v", len(uks.keys), uks.keys)
 	}
-	// drop a downloaded key from both caches, as if it had expired
-	globalID := kc.globalScope() + "p256"
-	if _, ok := kc.Global.kc.entries[globalID]; !ok {
-		t.Fatal("the downloaded key is not in the global cache")
-	}
-	delete(kc.entries, "p256")
-	delete(kc.Global.kc.entries, globalID)
 
-	if _, err := client.GetKey("unknown-2"); err != ErrNoKeyFound {
-		t.Errorf("unknown key during the cooldown: have error %v, want %v", err, ErrNoKeyFound)
+	// a miss added a TTL after the last sweep removes every expired one
+	now = now.Add(time.Minute)
+	uks.Add("key5")
+	if _, ok := uks.keys["key2"]; ok {
+		t.Error("the expired key2 was not removed")
 	}
-	if _, err := client.GetKey("p256"); err != nil {
-		t.Errorf("key in the downloaded set during the cooldown: unexpected error: %s", err)
+	if _, ok := uks.keys["key3"]; ok {
+		t.Error("the expired key3 was not removed")
 	}
-	if _, ok := kc.entries["p256"]; ok {
-		t.Error("the lookups during the cooldown added the key to the local cache")
-	}
-	if _, ok := kc.Global.kc.entries[globalID]; ok {
-		t.Error("the lookups during the cooldown added the key to the global cache")
-	}
-	if have := atomic.LoadUint32(&downloads); have != 1 {
-		t.Errorf("have %d downloads, want 1", have)
+	if !uks.Exists("key5") {
+		t.Error("key5 should be present in the misses")
 	}
 }
 
+func TestJWKClient_failedKeyCooldown(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		cooldown      string
+		sameKey       bool
+		wantDownloads uint32
+	}{
+		{name: "same unknown key with cooldown", cooldown: "10s", sameKey: true, wantDownloads: 1},
+		{name: "same unknown key without cooldown", cooldown: "", sameKey: true, wantDownloads: 20},
+		{name: "same unknown key with cooldown below one second", cooldown: "500ms", sameKey: true, wantDownloads: 20},
+		{name: "different unknown keys with cooldown", cooldown: "10s", wantDownloads: 20},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var downloads uint32
+			ts := httptest.NewServer(jwkEndpointWithCounter("public", &downloads))
+			defer ts.Close()
+
+			client := NewJWKClientWithCache(
+				JWKClientOptions{
+					JWKClientOptions: auth0.JWKClientOptions{URI: ts.URL},
+					UnknownKeysTTL:   tc.cooldown,
+				},
+				nil,
+				NewMemoryKeyCacher(0, 0, "kid"),
+			)
+
+			for i := 0; i < 20; i++ {
+				keyID := "unknown"
+				if !tc.sameKey {
+					keyID = fmt.Sprintf("unknown-%d", i)
+				}
+				if _, err := client.GetKey(keyID); err != ErrNoKeyFound {
+					t.Errorf("lookup #%d: have error %v, want %v", i, err, ErrNoKeyFound)
+				}
+			}
+			if have := atomic.LoadUint32(&downloads); have != tc.wantDownloads {
+				t.Errorf("have %d downloads, want %d", have, tc.wantDownloads)
+			}
+		})
+	}
+}
+
+// TestJWKClient_failedKeyCooldown_onlyHoldsTheMissedKey checks that the cooldown of an unknown
+// key does not change the lookups of the other keys: a key published later is accepted, and a
+// key removed from the set is rejected when the cache does not hold it.
+func TestJWKClient_failedKeyCooldown_onlyHoldsTheMissedKey(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		maxAge   time.Duration
+		keyID    string
+		rotateTo string
+		wantErr  error
+	}{
+		{name: "key published after an unknown key", maxAge: time.Minute, keyID: "p256", rotateTo: "public"},
+		{name: "key removed after an unknown key, cache off", keyID: "sim1", rotateTo: "public", wantErr: ErrNoKeyFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			jwk, uri := newRotatingJWKServer(t, "symmetric")
+			client := NewJWKClientWithCache(
+				JWKClientOptions{
+					JWKClientOptions: auth0.JWKClientOptions{URI: uri},
+					UnknownKeysTTL:   "1h",
+				},
+				nil,
+				NewMemoryKeyCacher(tc.maxAge, -1, "kid"),
+			)
+
+			if _, err := client.GetKey("sim1"); err != nil {
+				t.Fatalf("unexpected error: %s", err)
+			}
+			if _, err := client.GetKey("bogus"); err != ErrNoKeyFound {
+				t.Errorf("unknown key: have error %v, want %v", err, ErrNoKeyFound)
+			}
+			jwk.name.Store(tc.rotateTo)
+			if _, err := client.GetKey(tc.keyID); err != tc.wantErr {
+				t.Errorf("have error %v, want %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+// TestSecretProvider_warmUp checks that the cache warm-up of the first client for a JWK url
+// does not hold the keys that a later lookup asks for.
+func TestSecretProvider_warmUp(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		down     bool
+		rotateTo string
+		keyID    string
+	}{
+		{name: "provider down during the warm-up", down: true, rotateTo: "symmetric", keyID: "sim1"},
+		{name: "key published after the warm-up", rotateTo: "public", keyID: "p256"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			jwk := &rotatingJWK{}
+			jwk.name.Store("symmetric")
+			if tc.down {
+				atomic.StoreUint32(&jwk.down, 1)
+			}
+			ts := httptest.NewTLSServer(jwk)
+			defer ts.Close()
+
+			client, err := SecretProvider(SecretProviderConfig{
+				URI:            ts.URL,
+				AllowInsecure:  true,
+				CacheEnabled:   true,
+				UnknownKeysTTL: "1h",
+			}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			waitForRequests(t, jwk, 1)
+
+			atomic.StoreUint32(&jwk.down, 0)
+			jwk.name.Store(tc.rotateTo)
+			if _, err := client.GetKey(tc.keyID); err != nil {
+				t.Errorf("unexpected error: %s", err)
+			}
+		})
+	}
+}
+
+// waitForRequests waits until the JWK server has received n requests and the client that sent
+// them has had the time to process the answer.
+func waitForRequests(t *testing.T, jwk *rotatingJWK, n uint32) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for atomic.LoadUint32(&jwk.requests) < n {
+		if time.Now().After(deadline) {
+			t.Fatalf("the JWK server received %d requests, want %d", atomic.LoadUint32(&jwk.requests), n)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond)
+}
+
 // TestJWKClient_sharedCache checks how two clients for the same JWK url, as two endpoints
-// validating tokens from the same provider, share the global cache with the cooldown.
+// validating tokens from the same provider, share the global cache.
 func TestJWKClient_sharedCache(t *testing.T) {
 	t.Run("key downloaded by one client is served to the other", func(t *testing.T) {
 		jwk, uri := newRotatingJWKServer(t, "symmetric")
@@ -155,14 +282,14 @@ func TestJWKClient_sharedCache(t *testing.T) {
 		a, b := sharedCacheClients(uri)
 
 		for i := 0; i < 5; i++ {
-			if _, err := a.GetKey(fmt.Sprintf("unknown-a-%d", i)); err != ErrNoKeyFound {
+			if _, err := a.GetKey("unknown"); err != ErrNoKeyFound {
 				t.Errorf("client a, lookup #%d: have error %v, want %v", i, err, ErrNoKeyFound)
 			}
 		}
 		if have := atomic.LoadUint32(&jwk.downloads); have != 1 {
 			t.Errorf("client a: have %d downloads, want 1", have)
 		}
-		if _, err := b.GetKey("unknown-b"); err != ErrNoKeyFound {
+		if _, err := b.GetKey("unknown"); err != ErrNoKeyFound {
 			t.Errorf("client b: have error %v, want %v", err, ErrNoKeyFound)
 		}
 		if have := atomic.LoadUint32(&jwk.downloads); have != 2 {
@@ -211,14 +338,21 @@ func sharedCacheClients(uri string) (a, b *JWKClient) {
 	return newClient(), newClient()
 }
 
-// rotatingJWK serves the fixture set in name, which a test can change to rotate the keys,
-// and counts the downloads.
+// rotatingJWK serves the fixture set in name, which a test can change to rotate the keys, or
+// a 503 while down is not zero. It counts the requests and the downloads.
 type rotatingJWK struct {
 	name      atomic.Value
+	down      uint32
+	requests  uint32
 	downloads uint32
 }
 
 func (r *rotatingJWK) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
+	atomic.AddUint32(&r.requests, 1)
+	if atomic.LoadUint32(&r.down) != 0 {
+		rw.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
 	jwkEndpointWithCounter(r.name.Load().(string), &r.downloads)(rw, req)
 }
 
@@ -228,41 +362,4 @@ func newRotatingJWKServer(t *testing.T, name string) (*rotatingJWK, string) {
 	ts := httptest.NewServer(jwk)
 	t.Cleanup(ts.Close)
 	return jwk, ts.URL
-}
-
-func TestJWKClient_failedKeyCooldown(t *testing.T) {
-	for _, tc := range []struct {
-		name          string
-		cooldown      string
-		wantDownloads uint32
-	}{
-		{name: "with cooldown", cooldown: "10s", wantDownloads: 1},
-		{name: "without cooldown", cooldown: "", wantDownloads: 20},
-		{name: "cooldown below one second", cooldown: "500ms", wantDownloads: 20},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var downloads uint32
-			ts := httptest.NewServer(jwkEndpointWithCounter("public", &downloads))
-			defer ts.Close()
-
-			client := NewJWKClientWithCache(
-				JWKClientOptions{
-					JWKClientOptions: auth0.JWKClientOptions{URI: ts.URL},
-					UnknownKeysTTL:   tc.cooldown,
-				},
-				nil,
-				NewMemoryKeyCacher(0, 0, "kid"),
-			)
-
-			// a different unknown key id on every lookup, as sent by an unauthenticated client
-			for i := 0; i < 20; i++ {
-				if _, err := client.GetKey(fmt.Sprintf("unknown-%d", i)); err != ErrNoKeyFound {
-					t.Errorf("lookup #%d: have error %v, want %v", i, err, ErrNoKeyFound)
-				}
-			}
-			if have := atomic.LoadUint32(&downloads); have != tc.wantDownloads {
-				t.Errorf("have %d downloads, want %d", have, tc.wantDownloads)
-			}
-		})
-	}
 }
