@@ -252,8 +252,8 @@ func TestJWK_cache(t *testing.T) {
 		// give some time to the concurrent cache warm up to complete
 		<-time.After(100 * time.Millisecond)
 
-		if hits != 1 {
-			t.Errorf("wrong initial number of hits to the jwk endpoint: %d", hits)
+		if have := atomic.LoadUint32(&hits); have != 1 {
+			t.Errorf("wrong initial number of hits to the jwk endpoint: %d", have)
 		}
 
 		for i := 0; i < 10; i++ {
@@ -269,8 +269,8 @@ func TestJWK_cache(t *testing.T) {
 		}
 		server.Close()
 
-		if hits != 1 {
-			t.Errorf("wrong number of hits to the jwk endpoint: %d", hits)
+		if have := atomic.LoadUint32(&hits); have != 1 {
+			t.Errorf("wrong number of hits to the jwk endpoint: %d", have)
 		}
 	}
 }
