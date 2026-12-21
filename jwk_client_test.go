@@ -204,6 +204,75 @@ func TestJWKClient_failedKeyCooldown_onlyHoldsTheMissedKey(t *testing.T) {
 	}
 }
 
+// TestJWKClient_keyPublishedDuringDownload checks that a lookup that joins a download started
+// before its key was published gets the key, with and without the unknown key cooldown.
+func TestJWKClient_keyPublishedDuringDownload(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		cooldown string
+	}{
+		{name: "without cooldown"},
+		{name: "with cooldown", cooldown: "1h"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var name atomic.Value
+			name.Store("symmetric")
+			var downloads uint32
+			arrived := make(chan struct{})
+			release := make(chan struct{})
+			var first sync.Once
+			ts := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
+				// the set is the one published when the request arrives
+				current := name.Load().(string)
+				first.Do(func() {
+					close(arrived)
+					<-release
+				})
+				jwkEndpointWithCounter(current, &downloads)(rw, req)
+			}))
+			defer ts.Close()
+
+			client := NewJWKClientWithCache(
+				JWKClientOptions{
+					JWKClientOptions: auth0.JWKClientOptions{URI: ts.URL},
+					UnknownKeysTTL:   tc.cooldown,
+				},
+				nil,
+				NewMemoryKeyCacher(time.Minute, -1, "kid"),
+			)
+
+			unknown := make(chan error, 1)
+			go func() {
+				_, err := client.GetKey("bogus")
+				unknown <- err
+			}()
+			<-arrived
+			name.Store("public")
+			joined := make(chan error, 1)
+			go func() {
+				_, err := client.GetKey("p256")
+				joined <- err
+			}()
+			// give the lookup time to join the download in flight
+			time.Sleep(200 * time.Millisecond)
+			close(release)
+
+			if err := <-unknown; err != ErrNoKeyFound {
+				t.Errorf("unknown key: have error %v, want %v", err, ErrNoKeyFound)
+			}
+			if err := <-joined; err != nil {
+				t.Errorf("lookup that joined the download: have error %v, want nil", err)
+			}
+			if _, err := client.GetKey("p256"); err != nil {
+				t.Errorf("next lookup: have error %v, want nil", err)
+			}
+			if have := atomic.LoadUint32(&downloads); have != 2 {
+				t.Errorf("have %d downloads, want 2", have)
+			}
+		})
+	}
+}
+
 // TestSecretProvider_warmUp checks that the cache warm-up of the first client for a JWK url
 // does not hold the keys that a later lookup asks for.
 func TestSecretProvider_warmUp(t *testing.T) {
