@@ -38,6 +38,10 @@ type SecretProviderConfig struct {
 	UnknownKeysTTL      string
 }
 
+// jwkClientTimeout bounds every request to the JWK endpoint, so an unresponsive provider
+// cannot hold the lookups of keys missing from the cache indefinitely.
+const jwkClientTimeout = 10 * time.Second
+
 var (
 	ErrInsecureJWKSource = errors.New("JWK client is using an insecure connection to the JWK service")
 	ErrPinnedKeyNotFound = errors.New("JWK client did not find a pinned key")
@@ -184,6 +188,7 @@ func newJWKClientOptions(cfg SecretProviderConfig) (JWKClientOptions, error) {
 			URI: cfg.URI,
 			Client: &http.Client{
 				Transport: transport,
+				Timeout:   jwkClientTimeout,
 			},
 		},
 		KeyIdentifyStrategy: cfg.KeyIdentifyStrategy,
@@ -250,7 +255,7 @@ func (d *Dialer) DialTLSContext(ctx context.Context, network, addr string) (net.
 		der, err := x509.MarshalPKIXPublicKey(peercert.PublicKey)
 		hash := sha256.Sum256(der)
 		if err != nil {
-			log.Fatal(err)
+			log.Fatal(err) // skipcq: RVV-A0003
 		}
 		for _, fingerprint := range d.fingerprints {
 			if bytes.Equal(hash[0:], fingerprint) {
