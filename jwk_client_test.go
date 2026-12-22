@@ -250,24 +250,35 @@ func TestJWKClient_keyPublishedDuringDownload(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		cooldown string
+		down     bool
 	}{
 		{name: "without cooldown"},
 		{name: "with cooldown", cooldown: "1h"},
+		{name: "provider back during a failed download, without cooldown", down: true},
+		{name: "provider back during a failed download, with cooldown", cooldown: "1h", down: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var name atomic.Value
 			name.Store("symmetric")
-			var downloads uint32
+			var down, requests, downloads uint32
+			if tc.down {
+				down = 1
+			}
 			arrived := make(chan struct{})
 			release := make(chan struct{})
 			var first sync.Once
 			ts := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
-				// the set is the one published when the request arrives
-				current := name.Load().(string)
+				atomic.AddUint32(&requests, 1)
+				// the state of the provider is the one when the request arrives
+				current, unavailable := name.Load().(string), atomic.LoadUint32(&down) != 0
 				first.Do(func() {
 					close(arrived)
 					<-release
 				})
+				if unavailable {
+					rw.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
 				jwkEndpointWithCounter(current, &downloads)(rw, req)
 			}))
 			defer ts.Close()
@@ -288,6 +299,7 @@ func TestJWKClient_keyPublishedDuringDownload(t *testing.T) {
 			}()
 			<-arrived
 			name.Store("public")
+			atomic.StoreUint32(&down, 0)
 			joined := make(chan error, 1)
 			go func() {
 				_, err := client.GetKey("p256")
@@ -297,7 +309,9 @@ func TestJWKClient_keyPublishedDuringDownload(t *testing.T) {
 			time.Sleep(200 * time.Millisecond)
 			close(release)
 
-			if err := <-unknown; err != ErrNoKeyFound {
+			if err := <-unknown; tc.down && err == nil {
+				t.Error("unknown key: the failed download returned no error")
+			} else if !tc.down && err != ErrNoKeyFound {
 				t.Errorf("unknown key: have error %v, want %v", err, ErrNoKeyFound)
 			}
 			if err := <-joined; err != nil {
@@ -306,8 +320,8 @@ func TestJWKClient_keyPublishedDuringDownload(t *testing.T) {
 			if _, err := client.GetKey("p256"); err != nil {
 				t.Errorf("next lookup: have error %v, want nil", err)
 			}
-			if have := atomic.LoadUint32(&downloads); have != 2 {
-				t.Errorf("have %d downloads, want 2", have)
+			if have := atomic.LoadUint32(&requests); have != 2 {
+				t.Errorf("have %d requests, want 2", have)
 			}
 		})
 	}
