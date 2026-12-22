@@ -79,7 +79,8 @@ type JWKClientOptions struct {
 	KeyIdentifyStrategy string
 	// UnknownKeysTTL is the duration during which a key id that was not found in the JWK,
 	// or could not be looked up because the JWK download failed, is rejected without
-	// contacting the provider again. Values below one second disable it.
+	// contacting the provider again. Values below one second disable it. Ids longer than
+	// maxMissKeyIDLength, and those missed while maxMisses ids are remembered, are not held.
 	UnknownKeysTTL string
 }
 
@@ -162,10 +163,21 @@ func (noopMissTracker) Add(_ string)         {}
 
 var noTracker = noopMissTracker{}
 
+const (
+	// maxMisses is the most key ids a memoryMissTracker remembers. Once it is full, the ids
+	// missed are not remembered until a sweep removes the expired ones, so their lookups
+	// download the set, sharing the download in flight.
+	maxMisses = 10000
+	// maxMissKeyIDLength is the longest key id, in bytes, a memoryMissTracker remembers, so
+	// long ids cannot fill the memory. Longer ids are looked up as if they were not missed.
+	maxMissKeyIDLength = 256
+)
+
 // memoryMissTracker is a missTracker that remembers the keys missed in the last TTL period,
 // with the time each one was added. The expired entries are removed when they are looked up
 // and, at most once per TTL period, all at once when a new miss is added, so the map does not
-// grow with key ids that are never requested again.
+// grow with key ids that are never requested again. It remembers up to maxMisses ids of up
+// to maxMissKeyIDLength bytes.
 type memoryMissTracker struct {
 	mu        sync.Mutex
 	keys      map[string]time.Time
@@ -199,8 +211,12 @@ func (u *memoryMissTracker) Exists(key string) bool {
 	return true
 }
 
-// Add stores the key with the current time
+// Add stores the key with the current time, unless it is longer than maxMissKeyIDLength or
+// the tracker is full.
 func (u *memoryMissTracker) Add(key string) {
+	if len(key) > maxMissKeyIDLength {
+		return
+	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
 
@@ -212,6 +228,9 @@ func (u *memoryMissTracker) Add(key string) {
 			}
 		}
 		u.lastSweep = now
+	}
+	if len(u.keys) >= maxMisses {
+		return
 	}
 	u.keys[key] = now
 }

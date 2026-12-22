@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -120,6 +122,44 @@ func Test_memoryMissTracker(t *testing.T) {
 	}
 	if !uks.Exists("key5") {
 		t.Error("key5 should be present in the misses")
+	}
+}
+
+func Test_memoryMissTracker_limits(t *testing.T) {
+	now := time.Now()
+	uks := newMemoryMissTracker(time.Minute)
+	uks.now = func() time.Time { return now }
+
+	long := strings.Repeat("k", maxMissKeyIDLength+1)
+	uks.Add(long)
+	if uks.Exists(long) {
+		t.Errorf("a key id of %d bytes should not be remembered", len(long))
+	}
+	limit := long[:maxMissKeyIDLength]
+	uks.Add(limit)
+	if !uks.Exists(limit) {
+		t.Errorf("a key id of %d bytes should be remembered", len(limit))
+	}
+
+	for i := len(uks.keys); i < maxMisses; i++ {
+		uks.Add(strconv.Itoa(i))
+	}
+	uks.Add("full")
+	if uks.Exists("full") {
+		t.Error("a full tracker should not remember a new key id")
+	}
+	if len(uks.keys) != maxMisses {
+		t.Errorf("have %d misses, want %d", len(uks.keys), maxMisses)
+	}
+
+	// the sweep a TTL later makes room again
+	now = now.Add(time.Minute)
+	uks.Add("full")
+	if !uks.Exists("full") {
+		t.Error("the tracker should remember a new key id after the sweep")
+	}
+	if len(uks.keys) != 1 {
+		t.Errorf("have %d misses after the sweep, want 1", len(uks.keys))
 	}
 }
 
