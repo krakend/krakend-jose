@@ -167,8 +167,8 @@ github.com/krakend/dotnotation v0.2.0 h1:VrZI6fPo1+kC6Nz5MMdk04LOUtoG3JamzAnJ068
 github.com/krakend/dotnotation v0.2.0/go.mod h1:htI2BQzcpVwSN01bLwEqXVj+m8yj+kykEN9e5ZKND3s=
 github.com/krakend/flatmap v1.2.0 h1:4NPncAKH7Ca/t878kbGlc/LPWLa+m4sgBhs8aT2Q1SY=
 github.com/krakend/flatmap v1.2.0/go.mod h1:FyCOoggdVlWr31+aQaOFvBxlMgYfCE5yuwInLbW1/jM=
-github.com/krakend/go-auth0/v2 v2.0.5 h1:KpPyXF7Fkfmx2ui4sUdFat7bqS+YkQGTAd/Z7TTATKk=
-github.com/krakend/go-auth0/v2 v2.0.5/go.mod h1:92l+cdcEHi02DAqEV7YfmcZfpPuDjZWZoHinse0SBPY=
+github.com/krakend/go-auth0/v2 v2.1.2 h1:3BMRp5bRJHf4gsyZBal8LNb27dg8jFqxcmGKwiKwjf0=
+github.com/krakend/go-auth0/v2 v2.1.2/go.mod h1:1W1KV25S0pwIvIeIWVQoFSTBKCvHg4QiTvvbZhiBhHw=
 github.com/kylelemons/godebug v1.1.0 h1:RPNrshWIDI6G2gRW9EHilWtl7Z6Sb1BR0xunSBf0SNc=
 github.com/kylelemons/godebug v1.1.0/go.mod h1:9/0rRGxNHcop5bhtWyNeEfOS8JIWk580+fNqagV/RAw=
 github.com/leodido/go-urn v1.4.0 h1:WT9HwE9SGECu3lg4d/dIA+jxlljEa1/ffXKmRjqdmIQ=
