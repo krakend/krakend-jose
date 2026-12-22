@@ -357,7 +357,7 @@ func TestSecretProvider_warmUp(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			waitForRequests(t, jwk, 1)
+			waitForWarmUp(t, client)
 
 			atomic.StoreUint32(&jwk.down, 0)
 			jwk.name.Store(tc.rotateTo)
@@ -368,18 +368,17 @@ func TestSecretProvider_warmUp(t *testing.T) {
 	}
 }
 
-// waitForRequests waits until the JWK server has received n requests and the client that sent
-// them has had the time to process the answer.
-func waitForRequests(t *testing.T, jwk *rotatingJWK, n uint32) {
+// waitForWarmUp waits until the cache warm-up of the client ends, which always adds the key id
+// it looks up to the misses.
+func waitForWarmUp(t *testing.T, c *JWKClient) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
-	for atomic.LoadUint32(&jwk.requests) < n {
+	for !c.misses.Exists("unknown") {
 		if time.Now().After(deadline) {
-			t.Fatalf("the JWK server received %d requests, want %d", atomic.LoadUint32(&jwk.requests), n)
+			t.Fatal("the cache warm-up did not end")
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	time.Sleep(50 * time.Millisecond)
 }
 
 // TestJWKClient_sharedCache checks how two clients for the same JWK url, as two endpoints
@@ -466,12 +465,10 @@ func sharedCacheClients(uri string) (a, b *JWKClient) {
 type rotatingJWK struct {
 	name      atomic.Value
 	down      uint32
-	requests  uint32
 	downloads uint32
 }
 
 func (r *rotatingJWK) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
-	atomic.AddUint32(&r.requests, 1)
 	if atomic.LoadUint32(&r.down) != 0 {
 		rw.WriteHeader(http.StatusServiceUnavailable)
 		return
